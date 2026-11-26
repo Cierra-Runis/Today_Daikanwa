@@ -2,8 +2,9 @@ name: Update Daikanwa
 
 on:
   schedule:
-    # 北京时间每天 00:10。新字的 added 记为当天，从次日起参与抽选，
-    # 所以必须在零点之后运行，避免当天的字在中途变化。
+    # 00:10 Asia/Shanghai daily. New entries get today's date as `added` and
+    # join the schedule tomorrow, so this must run after midnight to keep
+    # today's pick from changing mid-day.
     - cron: '10 16 * * *'
   workflow_dispatch:
 
@@ -35,7 +36,7 @@ jobs:
         run: |
           git add data
           if git diff --cached --quiet; then
-            echo "没有新字"
+            echo "No new entries"
             exit 0
           fi
           count=$(git diff --cached --name-only -- 'data/processed/*_preview.png' | wc -l)

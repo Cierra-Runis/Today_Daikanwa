@@ -4,5 +4,6 @@
     "api/today.ts": {
       "includeFiles": "data/{data.json,processed/**}"
     }
-  }
+  },
+  "rewrites": [{ "source": "/", "destination": "/api/today?view=page" }]
 }

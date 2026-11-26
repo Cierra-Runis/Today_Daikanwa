@@ -3,9 +3,9 @@ import { join } from 'node:path';
 
 interface Entry {
   uuid: string;
-  /** 大汉和原编号 */
+  /** Original Daikanwa number on kanjibunka.com */
   id: number;
-  /** 加入数据集的日期（北京时间，YYYY-MM-DD），从次日起参与抽选 */
+  /** Date added to the dataset (Asia/Shanghai, YYYY-MM-DD); eligible from the next day */
   added: string;
 }
 
@@ -17,7 +17,7 @@ const DAY_MS = 86400 * 1000;
 
 const SALT = 'Today_Daikanwa';
 
-/** 排期起点：首批 606 个字于 2023-07-17 加入，次日开始抽选。 */
+/** Schedule start: the first 606 entries were added on 2023-07-17. */
 const EPOCH_DAY = Date.UTC(2023, 6, 18) / DAY_MS;
 
 const COLORS = {
@@ -26,7 +26,6 @@ const COLORS = {
 } as const;
 
 const PADDING = 16;
-const CAPTION_HEIGHT = 28;
 
 const DATA_DIR = join(process.cwd(), 'data');
 
@@ -59,17 +58,19 @@ function mulberry32(seed: number): () => number {
 }
 
 /**
- * 「抽签袋」式排期：从 EPOCH 起逐日模拟。
- * - 每天从袋中随机抽一个（不放回），袋空了再装入全部可用的字；
- * - 某字在 added 当天之后才可用，届时同时放进当前的袋里；
- * - 某天的结果只取决于在它之前加入的数据，所以新增数据不会改变今天及以前。
+ * Shuffle-bag schedule, simulated day by day from EPOCH_DAY:
+ * - Each day draws one entry from the bag without replacement; an empty bag
+ *   is refilled with every available entry.
+ * - An entry becomes available the day after `added` and joins the current bag.
+ * - A day's pick depends only on entries added before it, so new data never
+ *   changes today's or any past day's pick.
  */
 function createSchedule(entries: Entry[]): (day: number) => number {
   const pending = entries
     .map((entry, index) => ({ index, id: entry.id, day: parseDay(entry.added) }))
     .sort((a, b) => a.day! - b.day! || a.id - b.id);
   if (pending.some((p) => p.day === undefined)) {
-    throw new Error('data.json 中存在非法的 added 日期');
+    throw new Error('data.json contains an invalid `added` date');
   }
 
   const random = mulberry32(fnv1a(SALT));
@@ -87,7 +88,7 @@ function createSchedule(entries: Entry[]): (day: number) => number {
         available.push(index);
         bag.push(index);
       }
-      if (bag.length === 0) throw new Error(`${formatDay(current)} 没有可用的字`);
+      if (bag.length === 0) throw new Error(`No entries available on ${formatDay(current)}`);
 
       const j = Math.floor(random() * bag.length);
       picks.push(bag[j]);
@@ -131,21 +132,67 @@ function colorStyle(theme: Theme): string {
   ].join('');
 }
 
-function renderSvg(png: Buffer, date: string, theme: Theme): string {
+/**
+ * The source PNG is a pure black glyph on a transparent background, so it is
+ * used as an alpha mask over a `.fg` rect whose color comes from CSS.
+ * - With `style`: a standalone SVG image carrying its own colors.
+ * - Without `style`: inline SVG colored by the host page's CSS.
+ */
+function renderSvg(png: Buffer, date: string, style?: string): string {
   const { width, height } = pngSize(png);
   const totalWidth = width + PADDING * 2;
-  const totalHeight = height + PADDING * 2 + CAPTION_HEIGHT;
+  const totalHeight = height + PADDING * 2;
   const href = `data:image/png;base64,${png.toString('base64')}`;
+  const size = style === undefined ? '' : ` width="${totalWidth}" height="${totalHeight}"`;
 
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${totalWidth}" height="${totalHeight}" viewBox="0 0 ${totalWidth} ${totalHeight}" role="img" aria-label="今日の大漢和 ${date}">
-<title>今日の大漢和 ${date}</title>
-<style>${colorStyle(theme)}.caption{font:12px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;opacity:.6}</style>
+  return `<svg xmlns="http://www.w3.org/2000/svg"${size} viewBox="0 0 ${totalWidth} ${totalHeight}" role="img" aria-label="今日の大漢和 ${date}">
+<title>今日の大漢和 ${date}</title>${style === undefined ? '' : `\n<style>${style}</style>`}
 <mask id="glyph" maskUnits="userSpaceOnUse" x="0" y="0" width="${totalWidth}" height="${totalHeight}" style="mask-type:alpha">
 <image href="${href}" x="${PADDING}" y="${PADDING}" width="${width}" height="${height}"/>
 </mask>
 <rect class="fg" x="0" y="0" width="${totalWidth}" height="${totalHeight}" mask="url(#glyph)"/>
-<text class="fg caption" x="${totalWidth / 2}" y="${height + PADDING + CAPTION_HEIGHT - 4}" text-anchor="middle">${date}</text>
 </svg>`;
+}
+
+/** Catppuccin: Latte for light, Mocha for dark. */
+const CATPPUCCIN = {
+  light: { base: '#eff1f5', text: '#4c4f69' },
+  dark: { base: '#1e1e2e', text: '#cdd6f4' },
+} as const;
+
+function paletteCss(flavor: (typeof CATPPUCCIN)[keyof typeof CATPPUCCIN]): string {
+  return `:root{--base:${flavor.base};--text:${flavor.text}}`;
+}
+
+/** Detail page: Catppuccin background, detail glyph centered and scaled to fit. */
+function renderPage(png: Buffer, date: string, theme: Theme): string {
+  const { height } = pngSize(png);
+  const palette =
+    theme === 'auto'
+      ? `${paletteCss(CATPPUCCIN.light)}@media (prefers-color-scheme:dark){${paletteCss(CATPPUCCIN.dark)}}`
+      : paletteCss(CATPPUCCIN[theme]);
+  const colorScheme = theme === 'auto' ? 'light dark' : theme;
+
+  return `<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="${colorScheme}">
+<title>今日の大漢和 ${date}</title>
+<style>
+${palette}
+html,body{height:100%;margin:0}
+body{background:var(--base);display:grid;place-items:center}
+svg{display:block;height:min(${height + PADDING * 2}px,calc(100dvh - 2rem));width:auto;max-width:calc(100vw - 2rem)}
+.fg{fill:var(--text)}
+</style>
+</head>
+<body>
+${renderSvg(png, date)}
+</body>
+</html>
+`;
 }
 
 function badRequest(message: string): Response {
@@ -159,12 +206,18 @@ function badRequest(message: string): Response {
  * GET /api/today
  *
  * Parameters:
- * - theme   auto（default, follow prefers-color-scheme）| light | dark
- * - variant preview（default）| detail
+ * - theme   auto (default, follows prefers-color-scheme) | light | dark
+ * - variant preview (default) | detail
  * - date    YYYY-MM-DD
+ * - view    image (default) | page (Catppuccin detail page; `/` rewrites here)
  */
 export async function GET(request: Request): Promise<Response> {
   const params = new URL(request.url).searchParams;
+
+  const view = params.get('view') ?? 'image';
+  if (!['image', 'page'].includes(view)) {
+    return badRequest('view must in ["image", "page"]');
+  }
 
   const theme = (params.get('theme') ?? 'auto') as Theme;
   if (!['auto', 'light', 'dark'].includes(theme)) {
@@ -183,7 +236,7 @@ export async function GET(request: Request): Promise<Response> {
   let maxAge: number;
   if (dateParam === null) {
     day = todayDay;
-    // 缓存到北京时间下一个零点为止
+    // Cache until the next midnight in Asia/Shanghai
     maxAge = Math.max(60, Math.ceil((DAY_MS - (now % DAY_MS)) / 1000));
   } else {
     const parsed = parseDay(dateParam);
@@ -192,7 +245,6 @@ export async function GET(request: Request): Promise<Response> {
       return badRequest(`date must be between ${formatDay(EPOCH_DAY)} and today`);
     }
     day = parsed;
-    // 过去的日子永远不变；今天的同样只缓存到零点
     maxAge =
       day < todayDay
         ? 365 * 86400
@@ -201,14 +253,27 @@ export async function GET(request: Request): Promise<Response> {
 
   const [entries, schedule] = await Promise.all([loadEntries(), loadSchedule()]);
   const entry = entries[schedule(day)];
+  const cacheControl = `public, max-age=${maxAge}, s-maxage=${maxAge}`;
+
+  if (view === 'page') {
+    const png = await readFile(
+      join(DATA_DIR, 'processed', `${entry.uuid}_detail.png`),
+    );
+    return new Response(renderPage(png, formatDay(day), theme), {
+      headers: {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': cacheControl,
+      },
+    });
+  }
+
   const png = await readFile(
     join(DATA_DIR, 'processed', `${entry.uuid}_${variant}.png`),
   );
-
-  return new Response(renderSvg(png, formatDay(day), theme), {
+  return new Response(renderSvg(png, formatDay(day), colorStyle(theme)), {
     headers: {
       'Content-Type': 'image/svg+xml; charset=utf-8',
-      'Cache-Control': `public, max-age=${maxAge}, s-maxage=${maxAge}`,
+      'Cache-Control': cacheControl,
     },
   });
 }

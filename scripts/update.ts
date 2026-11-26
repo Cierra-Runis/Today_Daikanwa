@@ -1,14 +1,14 @@
 /**
- * 增量抓取漢字文化資料館「今日の大漢和」的新字。
+ * Incrementally fetch new "今日の大漢和" entries from kanjibunka.com.
  *
- * 用法：node scripts/update.ts [--limit N] [--stop-after N]
- *   --limit       本次最多新增多少个字（默认不限）
- *   --stop-after  连续多少个编号不存在就停止（默认 10）
+ * Usage: node scripts/update.ts [--limit N] [--stop-after N]
+ *   --limit       Maximum number of entries to add (default: unlimited)
+ *   --stop-after  Stop after this many consecutive missing numbers (default: 10)
  *
- * 流程：从 data.json 里最大的 id + 1 开始，逐个下载
- *   {id}_a.jpg（预览）与 {id}_b.jpg（详情），
- * 原图存入 data/raw，按 process.py 的规则转成「透明背景 + 纯黑字形」
- * 的 PNG 存入 data/processed，再追加到 data/data.json。
+ * Starting from the largest `id` in data.json + 1, download {id}_a.jpg
+ * (preview) and {id}_b.jpg (detail). Originals go to data/raw; PNGs with a
+ * transparent background and pure black glyph (same rule as the old
+ * process.py) go to data/processed; entries are appended to data/data.json.
  */
 import { randomBytes } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
@@ -37,15 +37,15 @@ const PUBLIC_BASE =
 const DATA_DIR = join(import.meta.dirname, '..', 'data');
 const DATA_JSON = join(DATA_DIR, 'data.json');
 
-/** 与 process.py 相同：RGB 三个通道都大于该值视为白色背景。 */
+/** Same as process.py: a pixel is background if R, G and B all exceed this. */
 const WHITE_THRESHOLD = 200;
 
-/** 北京时间的今天，与 api/today.ts 的换字时区一致。 */
+/** Today in Asia/Shanghai, matching the day boundary in api/today.ts. */
 function today(): string {
   return new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
 }
 
-/** 下载图片；不存在返回 undefined，其他错误直接抛出。 */
+/** Download an image; undefined on 404, throws on any other error. */
 async function download(url: string): Promise<Buffer | undefined> {
   const response = await fetch(url);
   if (response.status === 404) return undefined;
@@ -55,7 +55,7 @@ async function download(url: string): Promise<Buffer | undefined> {
   return Buffer.from(await response.arrayBuffer());
 }
 
-/** 白色 → 透明，其余 → 不透明纯黑。 */
+/** White → transparent, everything else → opaque black. */
 export async function binarize(jpg: Buffer): Promise<{
   png: Buffer;
   width: number;
@@ -76,7 +76,7 @@ export async function binarize(jpg: Buffer): Promise<{
         : [data[i], data[i], data[i]];
     const white =
       r > WHITE_THRESHOLD && g > WHITE_THRESHOLD && b > WHITE_THRESHOLD;
-    out[p * 4 + 3] = white ? 0 : 255; // RGB 保持 0（黑色）
+    out[p * 4 + 3] = white ? 0 : 255; // RGB stays 0 (black)
   }
 
   const png = await sharp(out, { raw: { width, height, channels: 4 } })
@@ -129,7 +129,7 @@ async function main(): Promise<void> {
       }
       misses = 0;
       if (!preview || !detail) {
-        console.warn(`跳过 ${id}：缺少${preview ? '详情' : '预览'}图`);
+        console.warn(`Skip ${id}: missing ${preview ? 'detail' : 'preview'} image`);
         continue;
       }
 
@@ -156,14 +156,14 @@ async function main(): Promise<void> {
         detail_height: d.height,
       });
       count++;
-      console.log(`新增 ${id} → ${uuid}`);
+      console.log(`Added ${id} → ${uuid}`);
     }
   } finally {
-    // 中途出错也保存已完成的部分，下次从断点继续
+    // Save progress even on failure so the next run resumes from here
     if (count > 0) await saveEntries(entries);
   }
 
-  console.log(`本次新增 ${count} 个字，共 ${entries.length} 个`);
+  console.log(`Added ${count} entries, ${entries.length} in total`);
 }
 
 if (import.meta.main) await main();

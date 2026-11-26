@@ -1,0 +1,8 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "api/today.ts": {
+      "includeFiles": "data/{data.json,processed/**}"
+    }
+  }
+}

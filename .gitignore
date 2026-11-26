@@ -1,3 +1,6 @@
 .vscode/
 
 *.py
+
+node_modules/
+.vercel/

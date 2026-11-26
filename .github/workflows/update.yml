@@ -1,0 +1,45 @@
+name: Update Daikanwa
+
+on:
+  schedule:
+    # 北京时间每天 00:10。新字的 added 记为当天，从次日起参与抽选，
+    # 所以必须在零点之后运行，避免当天的字在中途变化。
+    - cron: '10 16 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+
+      - run: npm ci
+
+      - run: npm run typecheck
+
+      - run: npm run update
+
+      - name: Commit new entries
+        run: |
+          git add data
+          if git diff --cached --quiet; then
+            echo "没有新字"
+            exit 0
+          fi
+          count=$(git diff --cached --name-only -- 'data/processed/*_preview.png' | wc -l)
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m "feat(data): add ${count} Daikanwa entries"
+          git push

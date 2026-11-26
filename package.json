@@ -3,10 +3,12 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "typecheck": "tsc"
+    "typecheck": "tsc",
+    "update": "node scripts/update.ts"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
+    "sharp": "^0.35.5",
     "typescript": "^7.0.2"
   }
 }

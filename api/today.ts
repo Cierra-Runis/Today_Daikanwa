@@ -27,6 +27,9 @@ const COLORS = {
 
 const PADDING = 16;
 
+/** Upper bound for browser and camo caching, in seconds. */
+const BROWSER_MAX_AGE = 3600;
+
 const DATA_DIR = join(process.cwd(), 'data');
 
 let entriesPromise: Promise<Entry[]> | undefined;
@@ -253,7 +256,10 @@ export async function GET(request: Request): Promise<Response> {
 
   const [entries, schedule] = await Promise.all([loadEntries(), loadSchedule()]);
   const entry = entries[schedule(day)];
-  const cacheControl = `public, max-age=${maxAge}, s-maxage=${maxAge}`;
+  // Vercel's CDN keeps it for the full period via s-maxage (and strips that
+  // directive), while browsers and GitHub's camo only see max-age, capped so
+  // design changes show up within BROWSER_MAX_AGE.
+  const cacheControl = `public, max-age=${Math.min(maxAge, BROWSER_MAX_AGE)}, s-maxage=${maxAge}`;
 
   if (view === 'page') {
     const png = await readFile(

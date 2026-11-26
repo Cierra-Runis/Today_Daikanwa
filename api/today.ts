@@ -3,6 +3,10 @@ import { join } from 'node:path';
 
 interface Entry {
   uuid: string;
+  /** 大汉和原编号 */
+  id: number;
+  /** 加入数据集的日期（北京时间，YYYY-MM-DD），从次日起参与抽选 */
+  added: string;
 }
 
 type Theme = 'auto' | 'light' | 'dark';
@@ -12,6 +16,9 @@ const UTC_OFFSET_MS = 8 * 3600 * 1000;
 const DAY_MS = 86400 * 1000;
 
 const SALT = 'Today_Daikanwa';
+
+/** 排期起点：首批 606 个字于 2023-07-17 加入，次日开始抽选。 */
+const EPOCH_DAY = Date.UTC(2023, 6, 18) / DAY_MS;
 
 const COLORS = {
   light: '#1f2328',
@@ -51,17 +58,51 @@ function mulberry32(seed: number): () => number {
   };
 }
 
-function pickIndex(day: number, count: number): number {
-  const round = Math.floor(day / count);
-  const position = day - round * count;
-
-  const order = Array.from({ length: count }, (_, i) => i);
-  const random = mulberry32(fnv1a(`${SALT}:${round}`));
-  for (let i = count - 1; i > 0; i--) {
-    const j = Math.floor(random() * (i + 1));
-    [order[i], order[j]] = [order[j], order[i]];
+/**
+ * 「抽签袋」式排期：从 EPOCH 起逐日模拟。
+ * - 每天从袋中随机抽一个（不放回），袋空了再装入全部可用的字；
+ * - 某字在 added 当天之后才可用，届时同时放进当前的袋里；
+ * - 某天的结果只取决于在它之前加入的数据，所以新增数据不会改变今天及以前。
+ */
+function createSchedule(entries: Entry[]): (day: number) => number {
+  const pending = entries
+    .map((entry, index) => ({ index, id: entry.id, day: parseDay(entry.added) }))
+    .sort((a, b) => a.day! - b.day! || a.id - b.id);
+  if (pending.some((p) => p.day === undefined)) {
+    throw new Error('data.json 中存在非法的 added 日期');
   }
-  return order[position];
+
+  const random = mulberry32(fnv1a(SALT));
+  const available: number[] = [];
+  const bag: number[] = [];
+  const picks: number[] = [];
+  let next = 0;
+
+  return (day) => {
+    while (EPOCH_DAY + picks.length <= day) {
+      const current = EPOCH_DAY + picks.length;
+      if (bag.length === 0) bag.push(...available);
+      while (next < pending.length && pending[next].day! < current) {
+        const { index } = pending[next++];
+        available.push(index);
+        bag.push(index);
+      }
+      if (bag.length === 0) throw new Error(`${formatDay(current)} 没有可用的字`);
+
+      const j = Math.floor(random() * bag.length);
+      picks.push(bag[j]);
+      bag[j] = bag[bag.length - 1];
+      bag.pop();
+    }
+    return picks[day - EPOCH_DAY];
+  };
+}
+
+let schedulePromise: Promise<(day: number) => number> | undefined;
+
+function loadSchedule(): Promise<(day: number) => number> {
+  schedulePromise ??= loadEntries().then(createSchedule);
+  return schedulePromise;
 }
 
 function parseDay(text: string): number | undefined {
@@ -136,22 +177,30 @@ export async function GET(request: Request): Promise<Response> {
   }
 
   const now = Date.now() + UTC_OFFSET_MS;
+  const todayDay = Math.floor(now / DAY_MS);
   const dateParam = params.get('date');
   let day: number;
   let maxAge: number;
   if (dateParam === null) {
-    day = Math.floor(now / DAY_MS);
+    day = todayDay;
     // 缓存到北京时间下一个零点为止
     maxAge = Math.max(60, Math.ceil((DAY_MS - (now % DAY_MS)) / 1000));
   } else {
     const parsed = parseDay(dateParam);
     if (parsed === undefined) return badRequest('date should be YYYY-MM-DD');
+    if (parsed < EPOCH_DAY || parsed > todayDay) {
+      return badRequest(`date must be between ${formatDay(EPOCH_DAY)} and today`);
+    }
     day = parsed;
-    maxAge = 365 * 86400;
+    // 过去的日子永远不变；今天的同样只缓存到零点
+    maxAge =
+      day < todayDay
+        ? 365 * 86400
+        : Math.max(60, Math.ceil((DAY_MS - (now % DAY_MS)) / 1000));
   }
 
-  const entries = await loadEntries();
-  const entry = entries[pickIndex(day, entries.length)];
+  const [entries, schedule] = await Promise.all([loadEntries(), loadSchedule()]);
+  const entry = entries[schedule(day)];
   const png = await readFile(
     join(DATA_DIR, 'processed', `${entry.uuid}_${variant}.png`),
   );
